@@ -9,6 +9,7 @@ import {
   validatePhone,
 } from '../shared/validation.ts';
 import { openAddressSearch } from '../utils/postcode.ts';
+import { readApiJson } from '../utils/api.ts';
 
 interface AccountViewProps {
   token: string;
@@ -92,7 +93,14 @@ export function AccountView({
           marketingAgreed,
         }),
       });
-      const data = (await res.json()) as { member?: MemberProfile; error?: string };
+      const { data, error: parseErr } = await readApiJson<{
+        member?: MemberProfile;
+        error?: string;
+      }>(res);
+      if (parseErr || !data) {
+        setFeedback({ type: 'err', text: parseErr || '서버 응답을 확인하지 못했습니다.' });
+        return;
+      }
       if (!res.ok || !data.member) {
         setFeedback({ type: 'err', text: data.error || '수정에 실패했습니다.' });
         return;

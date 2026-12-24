@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { AlertCircle, Eye, EyeOff, Loader2 } from 'lucide-react';
 import type { AuthResponse } from '../types.ts';
+import { readApiJson } from '../utils/api.ts';
 
 interface LoginViewProps {
   onSuccess: (auth: AuthResponse) => void;
@@ -31,7 +32,13 @@ export function LoginView({ onSuccess, onGoSignup }: LoginViewProps) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: cleanUsername, password }),
       });
-      const data = (await res.json()) as Partial<AuthResponse> & { error?: string };
+      const { data, error: parseErr } = await readApiJson<
+        Partial<AuthResponse> & { error?: string }
+      >(res);
+      if (parseErr || !data) {
+        setError(parseErr || '서버 응답을 확인하지 못했습니다.');
+        return;
+      }
       if (!res.ok || !data.token || !data.member || !data.storageMode) {
         setError(data.error || '로그인에 실패했습니다.');
         return;

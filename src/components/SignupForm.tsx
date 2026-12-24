@@ -12,6 +12,7 @@ import {
   validateUsername,
 } from '../shared/validation.ts';
 import { openAddressSearch } from '../utils/postcode.ts';
+import { readApiJson } from '../utils/api.ts';
 import { TermsModal, type TermsKind } from './TermsModal.tsx';
 
 interface SignupFormProps {
@@ -87,7 +88,19 @@ export function SignupForm({ onSuccess, onGoLogin }: SignupFormProps) {
     setCheckingId(true);
     try {
       const res = await fetch(`/api/check-id?username=${encodeURIComponent(normalizedUsername)}`);
-      const data = (await res.json()) as { available?: boolean; message?: string; error?: string };
+      const { data, error: parseErr } = await readApiJson<{
+        available?: boolean;
+        message?: string;
+        error?: string;
+      }>(res);
+      if (parseErr || !data) {
+        setFieldErrors((prev) => ({
+          ...prev,
+          username: parseErr || '서버 응답을 확인하지 못했습니다.',
+        }));
+        setIdCheckState(null);
+        return;
+      }
       if (!res.ok) {
         setFieldErrors((prev) => ({ ...prev, username: data.error || '중복 확인에 실패했습니다.' }));
         setIdCheckState(null);
@@ -200,7 +213,13 @@ export function SignupForm({ onSuccess, onGoLogin }: SignupFormProps) {
           marketingAgreed,
         }),
       });
-      const data = (await res.json()) as Partial<AuthResponse> & { error?: string; field?: string };
+      const { data, error: parseErr } = await readApiJson<
+        Partial<AuthResponse> & { error?: string; field?: string }
+      >(res);
+      if (parseErr || !data) {
+        setSubmitError(parseErr || '서버 응답을 확인하지 못했습니다.');
+        return;
+      }
       if (!res.ok || !data.token || !data.member || !data.storageMode) {
         if (data.field && data.error) {
           setFieldErrors({ [data.field]: data.error });
