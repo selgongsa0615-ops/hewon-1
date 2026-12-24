@@ -168,30 +168,59 @@ if (process.env.VERCEL && (rawSessionSecret.length < 16 || rawRrnKey.length === 
   );
 }
 
-const SUPABASE_URL = cleanEnvValue(process.env.SUPABASE_URL);
+const SUPABASE_URL = cleanEnvValue(process.env.SUPABASE_URL).replace(/\/+$/, '');
 const SUPABASE_SERVICE_ROLE_KEY = cleanEnvValue(process.env.SUPABASE_SERVICE_ROLE_KEY);
+
+function detectJwtRole(token: string): string | null {
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
+      role?: unknown;
+    };
+    return typeof payload.role === 'string' ? payload.role : null;
+  } catch {
+    return null;
+  }
+}
 
 let supabase: SupabaseClient | null = null;
 let storageMode: StorageMode = 'preview';
 let supabaseConfigError: string | null = null;
 
-if (SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY) {
-  try {
-    const parsedUrl = new URL(SUPABASE_URL);
-    if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
-      throw new Error('INVALID_PROTOCOL');
-    }
-    supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
-      auth: {
-        persistSession: false,
-        autoRefreshToken: false,
-      },
-    });
-    storageMode = 'supabase';
-  } catch {
+if (SUPABASE_URL || SUPABASE_SERVICE_ROLE_KEY) {
+  if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
     supabaseConfigError =
-      'SUPABASE_URL 형식이 올바르지 않습니다. https://프로젝트ID.supabase.co 형식으로 입력해 주세요.';
-    console.error('[config] Invalid SUPABASE_URL format');
+      'SUPABASE_URL과 SUPABASE_SERVICE_ROLE_KEY 두 환경 변수를 모두 설정해야 합니다.';
+  } else {
+    try {
+      const parsedUrl = new URL(SUPABASE_URL);
+      if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+        throw new Error('INVALID_PROTOCOL');
+      }
+      if (parsedUrl.hostname === 'supabase.com' || parsedUrl.pathname.includes('/dashboard/')) {
+        supabaseConfigError =
+          'SUPABASE_URL에 대시보드 주소가 입력되었습니다. Settings > API의 https://프로젝트ID.supabase.co 주소를 입력해 주세요.';
+      } else if (SUPABASE_SERVICE_ROLE_KEY.startsWith('sb_publishable_')) {
+        supabaseConfigError =
+          'SUPABASE_SERVICE_ROLE_KEY에 Publishable(공개) 키가 입력되었습니다. Secret(service_role) 키로 교체해 주세요.';
+      } else if (detectJwtRole(SUPABASE_SERVICE_ROLE_KEY) === 'anon') {
+        supabaseConfigError =
+          'SUPABASE_SERVICE_ROLE_KEY에 anon(공개) 키가 입력되었습니다. service_role 비밀 키로 교체해 주세요.';
+      } else {
+        supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
+          auth: {
+            persistSession: false,
+            autoRefreshToken: false,
+          },
+        });
+        storageMode = 'supabase';
+      }
+    } catch {
+      supabaseConfigError =
+        'SUPABASE_URL 형식이 올바르지 않습니다. https://프로젝트ID.supabase.co 형식으로 입력해 주세요.';
+      console.error('[config] Invalid SUPABASE_URL format');
+    }
   }
 }
 
@@ -314,20 +343,50 @@ function toPublicProfile(record: StoredMemberRecord): MemberProfile {
 }
 
 function mapSupabaseErrorMessage(err: unknown, fallback: string): string {
-  const cause = (err as { cause?: { code?: string; message?: string } })?.cause;
-  const code = cause?.code || '';
+  const cause = (err as { cause?: { code?: string; message?: string; status?: number } })?.cause;
+  const rawCode = typeof cause?.code === 'string' ? cause.code.trim() : '';
+  const safeCode = /^[A-Za-z0-9_]{2,16}$/.test(rawCode) ? rawCode : '';
   const msg = (cause?.message || '').toLowerCase();
 
-  if (code === '42P01' || code === 'PGRST205' || msg.includes('could not find the table')) {
-    return 'Supabase에 members 테이블이 없습니다. SQL Editor에서 schema.sql을 먼저 실행해 주세요.';
-  }
-  if (msg.includes('invalid api key') || code === '401') {
-    return 'SUPABASE_SERVICE_ROLE_KEY가 올바르지 않습니다. Vercel 환경 변수를 확인해 주세요.';
-  }
   if (supabaseConfigError) {
     return supabaseConfigError;
   }
-  return fallback;
+  if (rawCode === '42501' || msg.includes('permission denied')) {
+    return `DB 접근 권한 오류입니다(코드: ${safeCode || '42501'}). Vercel의 SUPABASE_SERVICE_ROLE_KEY에 anon/publishable 키가 아닌 service_role(secret) 키가 들어있는지 확인해 주세요.`;
+  }
+  if (
+    rawCode === '42P01' ||
+    rawCode === 'PGRST205' ||
+    msg.includes('could not find the table') ||
+    msg.includes('does not exist') && msg.includes('relation')
+  ) {
+    return `members 테이블을 찾을 수 없습니다(코드: ${safeCode || 'PGRST205'}). SQL Editor에서 schema.sql 실행 후 Supabase를 새로고침해 주세요.`;
+  }
+  if (rawCode === '42703' || rawCode === 'PGRST204' || msg.includes('could not find the')) {
+    return `members 테이블 컬럼이 최신 스키마와 일치하지 않습니다(코드: ${safeCode || '42703'}). SQL Editor에서 schema.sql을 다시 실행해 주세요.`;
+  }
+  if (
+    msg.includes('invalid api key') ||
+    msg.includes('unregistered api key') ||
+    msg.includes('jwt') ||
+    rawCode === 'PGRST301' ||
+    rawCode === '401' ||
+    rawCode === '403' ||
+    cause?.status === 401 ||
+    cause?.status === 403
+  ) {
+    return `Supabase API 키 인증에 실패했습니다(${safeCode ? `코드: ${safeCode}` : '인증 오류'}). Vercel의 SUPABASE_SERVICE_ROLE_KEY를 다시 확인해 주세요.`;
+  }
+  if (
+    msg.includes('fetch failed') ||
+    msg.includes('enotfound') ||
+    msg.includes('econnrefused') ||
+    msg.includes('timed out') ||
+    msg.includes('getaddrinfo')
+  ) {
+    return 'Supabase 서버에 접속할 수 없습니다. SUPABASE_URL(https://프로젝트ID.supabase.co) 주소를 확인해 주세요.';
+  }
+  return safeCode ? `${fallback} (코드: ${safeCode})` : fallback;
 }
 
 interface AuthedRequest extends Request {
@@ -352,6 +411,22 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): voi
 
 const PUBLIC_COLUMNS =
   'id, username, rrn_mode, rrn_masked, email, phone, postal_code, address, address_detail, marketing_agreed, created_at, updated_at';
+
+async function existsByUsername(username: string): Promise<boolean> {
+  if (supabase) {
+    const { data, error } = await supabase
+      .from('members')
+      .select('id')
+      .eq('username', username)
+      .maybeSingle();
+    if (error) throw new Error('DB_READ_FAILED', { cause: error });
+    return Boolean(data);
+  }
+  for (const member of previewMembers.values()) {
+    if (member.username === username) return true;
+  }
+  return false;
+}
 
 async function findByUsername(username: string): Promise<StoredMemberRecord | null> {
   if (supabase) {
@@ -436,10 +511,10 @@ apiApp.get('/api/check-id', async (req, res) => {
 
   const username = raw.trim().toLowerCase();
   try {
-    const existing = await findByUsername(username);
+    const exists = await existsByUsername(username);
     res.json({
-      available: !existing,
-      message: existing ? '이미 사용 중인 아이디입니다.' : '사용 가능한 아이디입니다.',
+      available: !exists,
+      message: exists ? '이미 사용 중인 아이디입니다.' : '사용 가능한 아이디입니다.',
     });
   } catch (err) {
     console.error('[check-id]', err);
