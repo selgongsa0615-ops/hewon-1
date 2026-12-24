@@ -1,0 +1,6 @@
+{
+  "name": "모두온보딩 - 반응형 회원가입",
+  "description": "GitHub, Vercel, Supabase 연동을 지원하는 PC·모바일 반응형 회원가입 및 계정 관리 웹 애플리케이션",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
